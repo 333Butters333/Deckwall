@@ -1,0 +1,126 @@
+name: Build DeckWall APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Extract base project and update zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          echo "=== ZIP files in repository root ==="
+          root_zips=( *.zip )
+          if [ ${#root_zips[@]} -eq 0 ]; then
+            echo "::error::No .zip files found in the repository root."
+            exit 1
+          fi
+          printf ' - %s\n' "${root_zips[@]}"
+
+          if [ -f "DeckWall-GitHub-Ready-v2.zip" ]; then
+            BASE_ZIP="DeckWall-GitHub-Ready-v2.zip"
+          elif [ -f "DeckWall-GitHub-Ready.zip" ]; then
+            BASE_ZIP="DeckWall-GitHub-Ready.zip"
+          else
+            echo "::error::Missing base zip (DeckWall-GitHub-Ready-v2.zip)."
+            exit 1
+          fi
+
+          rm -rf build_src
+          mkdir -p build_src
+
+          echo "=== Extracting base: ${BASE_ZIP} ==="
+          unzip -oq "${BASE_ZIP}" -d build_src
+
+          if [ ! -f "build_src/settings.gradle.kts" ]; then
+            echo "::error::${BASE_ZIP} did not extract settings.gradle.kts at root of build_src."
+            exit 1
+          fi
+
+          applied=0
+
+          if [ -f "DeckWall-Update-2.zip" ]; then
+            echo "=== Applying update: DeckWall-Update-2.zip ==="
+            unzip -o "DeckWall-Update-2.zip" -d build_src
+            applied=$((applied + 1))
+          fi
+
+          if [ -f "Basic slide and 3D.zip" ]; then
+            echo "=== Applying update: Basic slide and 3D.zip ==="
+            unzip -o "Basic slide and 3D.zip" -d build_src
+            applied=$((applied + 1))
+          fi
+
+          later_updates=()
+          for z in *.zip; do
+            case "$z" in
+              "DeckWall-GitHub-Ready.zip"|"DeckWall-GitHub-Ready-v2.zip"|"DeckWall-Android.zip"|"DeckWall-Update-2.zip"|"Basic slide and 3D.zip")
+                continue
+                ;;
+            esac
+            later_updates+=( "$z" )
+          done
+
+          if [ ${#later_updates[@]} -gt 0 ]; then
+            while IFS= read -r -d '' z; do
+              echo "=== Applying update: ${z} ==="
+              unzip -o "${z}" -d build_src
+              applied=$((applied + 1))
+            done < <(printf '%s\0' "${later_updates[@]}" | sort -zV)
+          fi
+
+          if [ "$applied" -eq 0 ]; then
+            echo "::error::No update zip found next to ${BASE_ZIP}. Upload DeckWall-Update-3.zip (or Basic slide and 3D.zip) to the repo root."
+            exit 1
+          fi
+
+          echo "=== Verifying update files in build_src ==="
+          echo "Applied update zip(s): ${applied}"
+          if grep -q "mode3dEnabled" build_src/app/src/main/java/com/deckwall/wallpaper/WallpaperPrefs.kt; then
+            echo "Verified: 3D mode code is present in WallpaperPrefs.kt"
+          else
+            echo "::error::Update did not include expected 3D mode settings in WallpaperPrefs.kt."
+            exit 1
+          fi
+          ls -la build_src/app/src/main/java/com/deckwall/wallpaper/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.7'
+          cache-provider: basic
+          validate-wrappers: false
+
+      - name: Build Debug APK
+        working-directory: build_src
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload DeckWall APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: build_src/app/build/outputs/apk/debug/app-debug.apk
+          archive: false
+          retention-days: 30
